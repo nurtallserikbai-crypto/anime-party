@@ -1,0 +1,208 @@
+<!doctype html><html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes"><title>ANIME PARTY</title>
+<style>
+:root{color-scheme:dark}*{box-sizing:border-box}
+body{margin:0;background:#080711;color:#f5f3ff;font:16px -apple-system,sans-serif}
+#app{max-width:640px;margin:auto;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+.page{flex:1;overflow:auto;display:flex;flex-direction:column;gap:12px;padding:12px 0}
+.page>*{flex-shrink:0}h1,h2{color:#c4b5fd;margin:4px 0}
+input,button{font:inherit;border-radius:14px;padding:12px;border:1px solid #3b3156;background:#141120;color:inherit}
+input{width:100%;min-width:0}button{background:#7c3aed;border:0;touch-action:manipulation}button.s{background:#2e1f63}button:disabled{opacity:.4}
+.row{display:flex;gap:8px;align-items:center;flex-shrink:0}.g{flex:1;min-width:0}
+nav{display:flex;gap:8px;padding:8px 0}nav button{flex:1}
+.ava{width:28px;height:28px;border-radius:50%;background:#211936;display:inline-flex;align-items:center;justify-content:center;object-fit:cover;flex-shrink:0}
+#video{aspect-ratio:16/9;background:#000;flex-shrink:0}#video iframe{width:100%;height:100%;border:0}
+#chat{flex:1;overflow:auto;min-height:80px;overflow-wrap:anywhere}#chat div{margin:6px 0}
+#opts{max-height:35dvh;overflow:auto;flex-shrink:0}
+.full{position:fixed;inset:0;z-index:9;background:#000;display:flex;flex-direction:column;justify-content:center;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+.full #video{aspect-ratio:auto;flex:1}
+</style></head><body><div id="app"></div>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script src="https://vk.com/js/api/videoplayer.js"></script>
+<script>
+const URL_='__SUPABASE_URL__', KEY='__SUPABASE_KEY__';
+const app=document.getElementById('app'), $=id=>document.getElementById(id);
+const sb=URL_.startsWith('http')?supabase.createClient(URL_,KEY):null;
+const TITLES={alya:['Аля иногда кокетничает со мной по-русски',12],horimiya:['Хоримия',13],second:['Я подружился со второй самой симпатичной девушкой в классе',12],doll:['Эта фарфоровая кукла влюбилась',12]};
+const AV=['🦊','🐱','🐼','🐺','🐰','🐸','🐯','🐧','👻','👽','🤖','🌸'];
+const get=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}};
+const put=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
+let user=null,profile=null,room=null,tab=0;
+function el(tag,props={},...kids){const e=Object.assign(document.createElement(tag),props);e.append(...kids.filter(x=>x!=null&&x!==false));return e}
+const btn=(t,f,c='')=>el('button',{textContent:t,onclick:f,className:c});
+const inp=(p,o={})=>el('input',{placeholder:p,...o});
+const okPhoto=d=>typeof d=='string'&&d.length<60000&&/^[A-Za-z0-9+/=]+$/.test(d);
+const ava=(photo,emoji)=>okPhoto(photo)?el('img',{className:'ava',src:'data:image/jpeg;base64,'+photo}):el('span',{className:'ava',textContent:emoji||AV[0]});
+const myName=()=>profile?.nick||get('guest')||'Гость';
+const lastRoom=()=>{const r=get('room');return r&&Date.now()-r.time<18e5?r:null};
+function parseVk(s){
+ s=s.trim().replaceAll('&amp;','&');
+ if(!/(^|\/\/|\.|\s)(vk\.com|vk\.ru|vkvideo\.ru)\//.test(s))return null;
+ if(s.includes('video_ext.php')){const p=(n,v)=>s.match(new RegExp('[?&]'+n+'=('+v+')'))?.[1];
+  const o=p('oid','-?\\d+'),i=p('id','\\d+'),h=p('hash','[A-Za-z0-9]+');
+  return o&&i?`oid=${o}&id=${i}`+(h?'&hash='+h:''):null}
+ const m=s.match(/video(-?\d+)_(\d+)/);return m?`oid=${m[1]}&id=${m[2]}`:null}
+const okVideo=v=>/^oid=-?\d+&id=\d+(&hash=[A-Za-z0-9]+)?$/.test(v||'');
+
+function show(){
+ if(room)return;
+ if(sb&&!user)return auth();
+ if(sb&&!profile)return nickScreen();
+ const page=el('div',{className:'page'});
+ [home,rooms,me][tab](page);
+ app.replaceChildren(page,el('nav',{},...['⌂ Главная','◉ Комната','● Профиль'].map((t,i)=>btn(t,()=>{tab=i;show()},i==tab?'':'s'))));
+}
+function auth(){
+ const mail=inp('Эл. почта',{type:'email',autocomplete:'email'}),pass=inp('Пароль, от 8 символов',{type:'password'}),msg=el('div');
+ const run=async reg=>{
+  if(!mail.value.includes('@')||pass.value.length<8)return msg.textContent='Введите почту и пароль от 8 символов';
+  const c={email:mail.value.trim(),password:pass.value};
+  const {data,error}=reg?await sb.auth.signUp({...c,options:{emailRedirectTo:location.origin+location.pathname}}):await sb.auth.signInWithPassword(c);
+  msg.textContent=error?'Не получилось: '+error.message:(reg&&!data.session?'Подтвердите почту по ссылке из письма, затем войдите.':'')};
+ app.replaceChildren(el('div',{className:'page'},el('h1',{textContent:'ANIME PARTY'}),mail,pass,btn('Войти',()=>run(false)),btn('Создать аккаунт',()=>run(true),'s'),msg));
+}
+function nickScreen(){
+ const n=inp('Ник: латиница, цифры, _ (от 3)',{maxLength:20,autocapitalize:'none'}),msg=el('div');
+ n.oninput=()=>n.value=n.value.toLowerCase().replace(/[^a-z0-9_]/g,'');
+ app.replaceChildren(el('div',{className:'page'},el('h1',{textContent:'Выберите ник'}),n,btn('Продолжить',async()=>{
+  if(n.value.length<3)return;
+  const {error}=await sb.from('profiles').insert({id:user.id,nick:n.value});
+  if(error)msg.textContent='Ник занят или нет связи';else{profile={nick:n.value};show()}}),msg));
+}
+function home(p){
+ p.append(el('h2',{textContent:'Привет, '+myName()}),el('h1',{textContent:'Смотрите вместе, даже на расстоянии'}),
+ el('p',{textContent:'Создай комнату, отправь код другу и смотрите вместе.'}),
+ btn('Создать комнату',()=>{tab=1;show()}),btn('Войти по коду',()=>{tab=1;show()},'s'));
+}
+function rooms(p){
+ const last=lastRoom(),title=inp('Что смотрим? (любое название)',{maxLength:80}),ep=inp('С какой серии начать',{inputMode:'numeric',value:1});
+ const links=el('div',{className:'page',style:'flex:none'}),msg=el('div'),code=inp('Код комнаты',{maxLength:6,autocapitalize:'characters'});
+ const add=()=>{if(links.children.length<30)links.append(inp(`Ссылка VK, ${links.children.length+1}-я серия по порядку`))};add();
+ p.append(el('h1',{textContent:'Комнаты'}),last&&btn('Вернуться в комнату '+last.code,()=>enter(last.code)),title,ep,links,
+ btn('+ Добавить следующую серию',add,'s'),btn('Создать комнату',()=>{
+  const first=Math.min(2000,Math.max(1,parseInt(ep.value)||1)),videos={};
+  let bad=false;[...links.children].forEach((x,i)=>{const v=parseVk(x.value);if(v)videos[first+i]=v;else if(x.value.trim())bad=true});
+  if(!title.value.trim()||bad)return msg.textContent=bad?'Это не ссылка на видео VK':'Введите название';
+  const c=Array.from({length:6},()=>'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.random()*32|0]).join('');
+  enter(c,{titleId:title.value.trim(),episode:first,videos})}),msg,code,
+ btn('Войти по коду',()=>{const c=code.value.trim().toUpperCase();if(c.length==6)enter(c)},'s'));
+}
+function me(p){
+ const file=el('input',{type:'file',accept:'image/*'});
+ file.onchange=async()=>{try{
+  const img=new Image();img.src=URL.createObjectURL(file.files[0]);await img.decode();
+  const c=el('canvas',{width:96,height:96}),s=Math.min(img.width,img.height);
+  c.getContext('2d').drawImage(img,(img.width-s)/2,(img.height-s)/2,s,s,0,0,96,96);
+  put('photo',c.toDataURL('image/jpeg',.8).split(',')[1]);show()}catch{alert('Не получилось открыть фото')}};
+ p.append(el('h1',{textContent:'Профиль'}),el('div',{className:'row'},ava(get('photo'),get('avatar')),el('b',{textContent:'@'+myName()})),file,
+ get('photo')&&btn('Убрать фото',()=>{put('photo',null);show()},'s'),
+ el('div',{style:'display:grid;grid-template-columns:repeat(4,1fr);gap:8px'},...AV.map(a=>btn(a,()=>{put('avatar',a);show()},a==(get('avatar')||AV[0])?'':'s'))));
+ if(sb)p.append(btn('Выйти из аккаунта',()=>sb.auth.signOut(),'s'));
+ else{const g=inp('Ваше имя',{value:get('guest')||''});g.onchange=()=>put('guest',g.value.trim());p.append(g)}
+}
+
+function enter(code,start){
+ const id=crypto.randomUUID?.()||String(Math.random()).slice(2),name=myName(),avatar=get('avatar')||AV[0],photo=get('photo');
+ const DEF={rev:0,author:'',playing:false,positionMs:0,titleId:'alya',episode:1,countdown:false,videos:{}};
+ const saved=!start&&lastRoom()?.code==code?lastRoom().state:null;
+ let S=start?{...DEF,...start,rev:1,author:id}:{...DEF,...saved,playing:false,countdown:false},restored=!!saved;
+ let anchor=0,duration=0,player=null,ready=false,shown='',joined=false,lock=null,typed=0,lastPresence=0,alive=true,drag=false;
+ const people=new Map(),photos=new Map([[id,photo]]),typing=new Map();
+ const video=el('div',{id:'video'}),time=el('div'),play=btn('▶',()=>act(!S.playing,pos(),!S.playing));
+ const seek=el('input',{type:'range',min:0,value:0,className:'g'});
+ seek.oninput=()=>drag=true;seek.onchange=()=>{drag=false;act(S.playing,+seek.value)};
+ const full=btn('⛶',()=>stage.classList.toggle('full'),'s');
+ const next=btn('Следующая серия ▶',()=>act(true,0,true,S.episode+1));
+ const stage=el('div',{style:'flex-shrink:0'},video,el('div',{className:'row'},play,btn('−10',()=>act(S.playing,pos()-1e4),'s'),seek,btn('+10',()=>act(S.playing,pos()+1e4),'s'),full),time,next);
+ const who=el('div',{className:'row',style:'overflow-x:auto'}),info=el('b'),status=el('small'),chat=el('div',{id:'chat'}),typ=el('small');
+ const link=inp('Ссылка на видео VK',{className:'g'});
+ const open=asNew=>{const v=parseVk(link.value);if(!v)return status.textContent='Это не ссылка на видео VK';
+  const last=Math.max(S.episode,...Object.keys(S.videos).map(Number));
+  if(asNew)act(S.playing,pos(),false,S.episode,{...S.videos,[last+1]:v});else act(false,0,false,S.episode,{...S.videos,[S.episode]:v});link.value=''};
+ const step=d=>{const n=S.episode+d;if(n>=1&&n<=(TITLES[S.titleId]?.[1]||2000))act(false,0,false,n)};
+ const opts=el('details',{id:'opts'},el('summary',{textContent:'Ссылка и серии'}),
+  el('div',{className:'row'},link,btn('Открыть',()=>open())),btn('Добавить как новую серию',()=>open(true),'s'),
+  el('div',{className:'row'},btn('Назад',()=>step(-1),'s'),btn('Дальше',()=>step(1),'s')));
+ const msg=inp('Сообщение',{className:'g',maxLength:500,enterKeyHint:'send'});
+ const say=text=>{if(!text)return;const m={name,text,time:Date.now(),avatar,from:id};line(m);send('chat',m)};
+ const submit=()=>{say(msg.value.trim());msg.value=''};
+ msg.onkeydown=e=>{if(e.key=='Enter')submit()};
+ msg.oninput=()=>{if(msg.value.trim()&&Date.now()-typed>2000){typed=Date.now();send('typing',{id,name})}};
+ app.replaceChildren(el('div',{className:'row'},btn('Выйти',leave,'s'),el('b',{className:'g',textContent:'Код: '+code}),btn('Позвать',()=>{
+   const text='Смотрим вместе в ANIME PARTY. Код комнаты: '+code+' '+location.origin+location.pathname;
+   navigator.share?navigator.share({text}).catch(()=>{}):navigator.clipboard.writeText(text)},'s')),
+  who,info,stage,opts,status,chat,typ,
+  el('div',{className:'row'},...['😂','😮','😍','😢','🔥','👍'].map(x=>btn(x,()=>say(x),'s g'))),
+  el('div',{className:'row',style:'padding:8px 0'},msg,btn('➤',submit)));
+
+ const ch=sb?.channel('room:'+code);
+ function send(event,payload){if(joined)ch.send({type:'broadcast',event,payload})}
+ function pos(){const p=S.positionMs+(S.playing?Math.max(0,performance.now()-anchor):0);return Math.round(duration?Math.min(p,duration):p)}
+ function persist(){if(S.rev)put('room',{code,time:Date.now(),state:{...S,positionMs:pos(),playing:false}})}
+ function set(n){if(n.videos[n.episode]!=S.videos[S.episode])duration=0;S=n;anchor=performance.now()+(n.playing&&n.countdown?3000:0);persist();paint()}
+ function act(playing,p,countdown=false,episode=S.episode,videos=S.videos){
+  if(!S.rev)return;restored=false;
+  set({...S,rev:S.rev+1,author:id,playing,positionMs:Math.max(0,Math.round(duration&&episode==S.episode?Math.min(p,duration):p)),countdown,episode,videos});
+  send('state',S)}
+ function line(m){const t=new Date(m.time||0).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});
+  chat.append(el('div',{style:m.from==id?'color:#c4b5fd':''},ava(photos.get(m.from),m.avatar),` ${t} | ${m.name} | ${m.text}`));chat.scrollTop=chat.scrollHeight}
+ function paint(){
+  const v=S.videos[S.episode];
+  info.textContent=S.rev?`${TITLES[S.titleId]?.[0]||S.titleId} · серия ${S.episode}`:'Ждём данные комнаты…';
+  const key=okVideo(v)?v:'';
+  if(key!=shown){shown=key;ready=false;player=null;video.replaceChildren();
+   if(key){const f=el('iframe',{src:`https://vk.com/video_ext.php?${key}&js_api=1`,allow:'autoplay; encrypted-media; fullscreen; picture-in-picture'});
+    video.append(f);if(window.VK){player=VK.VideoPlayer(f);player.on('inited',()=>ready=true)}}}
+  video.hidden=full.hidden=!key;if(!key){stage.classList.remove('full');opts.open=true}
+  who.replaceChildren(`В комнате ${people.size+1}:`,ava(photo,avatar),name+' (вы)',...[...people].flatMap(([k,x])=>[ava(photos.get(k),x.avatar),x.name]));
+ }
+ function hello(){send('hello',{from:id});if(photo)send('photo',{id,data:photo})}
+ function presence(left){lastPresence=Date.now();send('presence',{id,name,avatar,left})}
+ if(ch){
+  const on=(e,f)=>ch.on('broadcast',{event:e},({payload})=>alive&&f(payload));
+  on('state',p=>{const n={...DEF,...p};
+   if(restored&&n.rev>=S.rev){restored=false;return set(n)}
+   if(n.rev==S.rev&&n.author==S.author)return;
+   if(n.rev>S.rev||(n.rev==S.rev&&n.author>=S.author))set(n)});
+  on('hello',()=>{if(S.rev)send('state',{...S,positionMs:pos(),countdown:false})});
+  on('chat',m=>{line(m);for(const[k,x]of typing)if(x.name==m.name)typing.delete(k)});
+  on('typing',t=>typing.set(t.id,{name:t.name,at:Date.now()}));
+  on('photo',p=>{if(okPhoto(p.data)){photos.set(p.id,p.data);paint()}});
+  on('presence',p=>{if(p.left){people.delete(p.id);typing.delete(p.id)}else{const fresh=!people.has(p.id);people.set(p.id,{...p,seen:Date.now()});if(fresh){presence(false);if(photo)send('photo',{id,data:photo})}}paint()});
+  status.textContent='Подключение…';
+  ch.subscribe(s=>{joined=s=='SUBSCRIBED';status.textContent=joined?'':'Нет связи с сервером';if(joined){hello();presence(false)}});
+ }else status.textContent='Без сервера: только на этом телефоне';
+ const tick=setInterval(()=>{
+  const now=Date.now(),wait=S.playing?anchor-performance.now():0,p=pos();
+  play.textContent=wait>0?Math.ceil(wait/1000):S.playing?'⏸':'▶';
+  const fmt=ms=>Math.floor(ms/6e4)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
+  time.textContent=fmt(p)+(duration?' / '+fmt(duration):'');seek.max=duration||p+6e5;if(!drag)seek.value=p;
+  next.hidden=!(duration&&S.playing&&p>=duration-1500&&S.videos[S.episode+1]);
+  for(const[k,x]of typing)if(now-x.at>4000)typing.delete(k);
+  typ.textContent=typing.size?[...typing.values()].map(x=>x.name).join(', ')+' печатает…':'';
+  if(now-lastPresence>5000){presence(false);persist();for(const[k,x]of people)if(now-x.seen>15000){people.delete(k);paint()}}
+ },200);
+ const sync=setInterval(()=>{if(!ready||document.hidden)return;try{
+  const total=player.getDuration(),want=pos()/1000,on=S.playing&&performance.now()>=anchor,is=player.getState()=='playing';
+  if(total>0)duration=total*1000;
+  if(total>0&&want>=total-1){if(!on&&is)player.pause();return}
+  if(Math.abs(player.getCurrentTime()-want)>2)player.seek(want);
+  if(on&&!is)player.play();if(!on&&is)player.pause()}catch{}},1000);
+ const wake=()=>navigator.wakeLock?.request('screen').then(l=>lock=l).catch(()=>{});wake();
+ const vis=()=>{if(document.hidden)persist();else{wake();restored=true;hello();presence(false)}};
+ document.addEventListener('visibilitychange',vis);addEventListener('pagehide',persist);
+ room={close:leave};paint();
+ function leave(){
+  persist();presence(true);alive=false;clearInterval(tick);clearInterval(sync);lock?.release();
+  document.removeEventListener('visibilitychange',vis);removeEventListener('pagehide',persist);
+  if(user&&S.rev)sb.from('progress').upsert({user_id:user.id,title_id:S.titleId,episode:S.episode,position_ms:pos()}).then();
+  if(ch)setTimeout(()=>sb.removeChannel(ch),300);room=null;show()}
+}
+if(sb)sb.auth.onAuthStateChange((_,s)=>setTimeout(async()=>{
+ const u=s?.user||null;if(u&&u.id==user?.id&&profile)return;
+ user=u;profile=null;if(!u&&room)return room.close();
+ if(u){const {data,error}=await sb.from('profiles').select('nick').eq('id',u.id).maybeSingle();
+  if(error){app.replaceChildren(btn('Нет связи. Повторить',()=>location.reload()));return}profile=data}
+ show()},0));else show();
+</script></body></html>
