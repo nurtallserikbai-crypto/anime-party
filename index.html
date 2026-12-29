@@ -51,7 +51,7 @@ function show(){
  if(sb&&!profile)return nickScreen();
  const page=el('div',{className:'page'});
  [home,rooms,me][tab](page);
- app.replaceChildren(page,el('nav',{},...['⌂ Главная','◉ Комната','● Профиль'].map((t,i)=>btn(t,()=>{tab=i;show()},i==tab?'':'s'))));
+ app.replaceChildren(page,el('nav',{},...[[0,'⌂ Главная'],[2,'● Профиль']].map(([i,t])=>btn(t,()=>{tab=i;show()},i==tab?'':'s'))));
 }
 function auth(){
  const mail=inp('Эл. почта',{type:'email',autocomplete:'email'}),pass=inp('Пароль, от 8 символов',{type:'password'}),msg=el('div');
@@ -88,6 +88,38 @@ function rooms(p){
   enter(c,{titleId:title.value.trim(),episode:first,videos})}),msg,code,
  btn('Войти по коду',()=>{const c=code.value.trim().toUpperCase();if(c.length==6)enter(c)},'s'));
 }
+function beat(){if(user&&profile&&!document.hidden)sb.from('status').upsert({user_id:user.id,room:room?.code||null,seen_at:new Date().toISOString()}).then()}
+setInterval(beat,30000);
+async function social(box){
+ const uid=user.id,nick=inp('Ник друга',{className:'g',autocapitalize:'none'}),msg=el('small'),list=el('div',{className:'page'}),hist=el('div');
+ const reload=()=>show();
+ box.append(el('h2',{textContent:'Друзья'}),el('div',{className:'row'},nick,btn('Добавить',async()=>{
+  const {data:o}=await sb.from('profiles').select('id').eq('nick',nick.value.trim().toLowerCase()).maybeSingle();
+  if(!o||o.id==uid)return msg.textContent='Такого друга не найти';
+  if(fr.some(f=>f.from_id==o.id||f.to_id==o.id))return msg.textContent='Заявка или дружба уже есть';
+  const {error}=await sb.from('friendships').insert({from_id:uid,to_id:o.id});
+  if(error)msg.textContent='Не получилось отправить';else reload()})),msg,list,btn('Обновить',reload,'s'),el('h2',{textContent:'История'}),hist);
+ const {data:fr=[]}=await sb.from('friendships').select();
+ const ids=(fr||[]).map(f=>f.from_id==uid?f.to_id:f.from_id);
+ const [pr,st,hs]=await Promise.all([sb.from('profiles').select().in('id',ids),sb.from('status').select().in('user_id',ids),
+  sb.from('history').select().order('created_at',{ascending:false}).limit(1000)]);
+ const rows=hs.data||[];
+ if(st.error)msg.textContent='Ошибка статуса: '+st.error.message;
+ for(const f of fr||[]){
+  const other=f.from_id==uid?f.to_id:f.from_id,name=pr.data?.find(x=>x.id==other)?.nick||'?';
+  const x=st.data?.find(x=>x.user_id==other),on=x&&Date.now()-Date.parse(x.seen_at)<75000;
+  const mine=rows.filter(r=>r.partner==name),eps=new Set(mine.map(r=>r.title+'/'+r.episode)).size,min=Math.round(mine.reduce((a,r)=>a+r.seconds,0)/60);
+  const line=el('div',{className:'row'},el('div',{className:'g'},el('b',{textContent:'@'+name}),
+   el('div',{textContent:!f.accepted?(f.to_id==uid?'хочет дружить':'заявка отправлена'):on?(x.room?'смотрит':'в сети'):'не в сети'}),
+   f.accepted&&el('small',{textContent:`Вместе: серий ${eps}, ${Math.floor(min/60)} ч ${min%60} мин`})));
+  if(!f.accepted&&f.to_id==uid)line.append(btn('Принять',async()=>{await sb.from('friendships').update({accepted:true}).eq('from_id',other).eq('to_id',uid);reload()}));
+  if(f.accepted&&on&&x.room)line.append(btn('Присоединиться',()=>enter(x.room)));
+  line.append(btn('✕',async()=>{if(!confirm('Убрать @'+name+'?'))return;await sb.from('friendships').delete().eq('from_id',f.from_id).eq('to_id',f.to_id);reload()},'s'));
+  list.append(line)}
+ if(hs.error)hist.textContent='Выполните social.sql в Supabase';
+ else if(!rows.length)hist.textContent='Пока пусто';
+ else hist.append(...rows.slice(0,20).map(r=>el('p',{textContent:`${new Date(r.created_at).toLocaleDateString('ru')} · ${r.title}, серия ${r.episode} · с @${r.partner}`})));
+}
 function me(p){
  const file=el('input',{type:'file',accept:'image/*'});
  file.onchange=async()=>{try{
@@ -98,16 +130,16 @@ function me(p){
  p.append(el('h1',{textContent:'Профиль'}),el('div',{className:'row'},ava(get('photo'),get('avatar')),el('b',{textContent:'@'+myName()})),file,
  get('photo')&&btn('Убрать фото',()=>{put('photo',null);show()},'s'),
  el('div',{style:'display:grid;grid-template-columns:repeat(4,1fr);gap:8px'},...AV.map(a=>btn(a,()=>{put('avatar',a);show()},a==(get('avatar')||AV[0])?'':'s'))));
- if(sb)p.append(btn('Выйти из аккаунта',()=>sb.auth.signOut(),'s'));
+ if(sb){const box=el('div',{className:'page',style:'flex:none;overflow:visible'});p.append(box,btn('Выйти из аккаунта',()=>sb.auth.signOut(),'s'));social(box)}
  else{const g=inp('Ваше имя',{value:get('guest')||''});g.onchange=()=>put('guest',g.value.trim());p.append(g)}
 }
 
 function enter(code,start){
  const id=crypto.randomUUID?.()||String(Math.random()).slice(2),name=myName(),avatar=get('avatar')||AV[0],photo=get('photo');
- const DEF={rev:0,author:'',playing:false,positionMs:0,titleId:'alya',episode:1,countdown:false,videos:{}};
+ const DEF={rev:0,author:'',playing:false,positionMs:0,titleId:'alya',episode:1,countdown:false,videos:{},host:'',locked:false,banned:[]};
  const saved=!start&&lastRoom()?.code==code?lastRoom().state:null;
- let S=start?{...DEF,...start,rev:1,author:id}:{...DEF,...saved,playing:false,countdown:false},restored=!!saved;
- let anchor=0,duration=0,player=null,ready=false,shown='',joined=false,lock=null,typed=0,lastPresence=0,alive=true,drag=false;
+ let S=start?{...DEF,...start,rev:1,author:id,host:name}:{...DEF,...saved,playing:false,countdown:false},restored=!!saved;
+ let anchor=0,duration=0,player=null,ready=false,shown='',joined=false,lock=null,typed=0,lastPresence=0,alive=true,drag=false,cmd=0,sought=0;
  const people=new Map(),photos=new Map([[id,photo]]),typing=new Map();
  const video=el('div',{id:'video'}),time=el('div'),play=btn('▶',()=>act(!S.playing,pos(),!S.playing));
  const seek=el('input',{type:'range',min:0,value:0,className:'g'});
@@ -115,6 +147,16 @@ function enter(code,start){
  const full=btn('⛶',()=>stage.classList.toggle('full'),'s');
  const next=btn('Следующая серия ▶',()=>act(true,0,true,S.episode+1));
  const stage=el('div',{style:'flex-shrink:0'},video,el('div',{className:'row'},play,btn('−10',()=>act(S.playing,pos()-1e4),'s'),seek,btn('+10',()=>act(S.playing,pos()+1e4),'s'),full),time,next);
+ const toast=el('small'),wants=new Set(),partners=new Set();let watched=0,last=performance.now(),toastTimer;
+ const note=t=>{toast.textContent=t;clearTimeout(toastTimer);toastTimer=setTimeout(()=>toast.textContent='',4000)};
+ const flush=()=>{const n=Math.round(watched);if(user&&n>=60&&partners.size){watched=0;
+  sb.from('history').insert([...partners].map(partner=>({partner,title:String(TITLES[S.titleId]?.[0]||S.titleId).slice(0,100),episode:S.episode,seconds:Math.min(n,86400)}))).then()}};
+ const readyBtn=btn('Готов смотреть',()=>{const on=!wants.has(id);on?wants.add(id):wants.delete(id);send('ready',{id,on});check()},'s');
+ const skip=btn('Пропустить опенинг +90 с',()=>act(S.playing,pos()+9e4),'s');
+ function check(){
+  const all=[id,...people.keys()];
+  readyBtn.textContent=`${wants.has(id)?'✓ ':''}Готов смотреть (${all.filter(k=>wants.has(k)).length}/${all.length})`;
+  if(!S.playing&&all.length>1&&all.every(k=>wants.has(k))&&[...all].sort()[0]==id){wants.clear();send('ready',{reset:true});act(true,pos(),true);check()}}
  const who=el('div',{className:'row',style:'overflow-x:auto'}),info=el('b'),status=el('small'),chat=el('div',{id:'chat'}),typ=el('small');
  const link=inp('Ссылка на видео VK',{className:'g'});
  const open=asNew=>{const v=parseVk(link.value);if(!v)return status.textContent='Это не ссылка на видео VK';
@@ -132,7 +174,7 @@ function enter(code,start){
  app.replaceChildren(el('div',{className:'row'},btn('Выйти',leave,'s'),el('b',{className:'g',textContent:'Код: '+code}),btn('Позвать',()=>{
    const text='Смотрим вместе в ANIME PARTY. Код комнаты: '+code+' '+location.origin+location.pathname;
    navigator.share?navigator.share({text}).catch(()=>{}):navigator.clipboard.writeText(text)},'s')),
-  who,info,stage,opts,status,chat,typ,
+  who,info,stage,el('div',{className:'row'},readyBtn,skip),toast,opts,status,chat,typ,
   el('div',{className:'row'},...['😂','😮','😍','😢','🔥','👍'].map(x=>btn(x,()=>say(x),'s g'))),
   el('div',{className:'row',style:'padding:8px 0'},msg,btn('➤',submit)));
 
@@ -140,11 +182,12 @@ function enter(code,start){
  function send(event,payload){if(joined)ch.send({type:'broadcast',event,payload})}
  function pos(){const p=S.positionMs+(S.playing?Math.max(0,performance.now()-anchor):0);return Math.round(duration?Math.min(p,duration):p)}
  function persist(){if(S.rev)put('room',{code,time:Date.now(),state:{...S,positionMs:pos(),playing:false}})}
- function set(n){if(n.videos[n.episode]!=S.videos[S.episode])duration=0;S=n;anchor=performance.now()+(n.playing&&n.countdown?3000:0);persist();paint()}
+ function set(n){if(n.episode!=S.episode)flush();if(n.playing)wants.clear();if(n.videos[n.episode]!=S.videos[S.episode])duration=0;S=n;anchor=performance.now()+(n.playing&&n.countdown?3000:0);persist();paint()}
  function act(playing,p,countdown=false,episode=S.episode,videos=S.videos){
-  if(!S.rev)return;restored=false;
-  set({...S,rev:S.rev+1,author:id,playing,positionMs:Math.max(0,Math.round(duration&&episode==S.episode?Math.min(p,duration):p)),countdown,episode,videos});
+  if(!S.rev)return;if(S.locked&&S.host!=name)return note('Управляет только админ: '+S.host);restored=false;
+  sought=0;set({...S,rev:S.rev+1,author:id,playing,positionMs:Math.max(0,Math.round(duration&&episode==S.episode?Math.min(p,duration):p)),countdown,episode,videos});
   send('state',S)}
+ function admin(ch){set({...S,rev:S.rev+1,author:id,positionMs:pos(),countdown:false,...ch});send('state',S)}
  function line(m){const t=new Date(m.time||0).toLocaleTimeString('ru',{hour:'2-digit',minute:'2-digit'});
   chat.append(el('div',{style:m.from==id?'color:#c4b5fd':''},ava(photos.get(m.from),m.avatar),` ${t} | ${m.name} | ${m.text}`));chat.scrollTop=chat.scrollHeight}
  function paint(){
@@ -153,9 +196,12 @@ function enter(code,start){
   const key=okVideo(v)?v:'';
   if(key!=shown){shown=key;ready=false;player=null;video.replaceChildren();
    if(key){const f=el('iframe',{src:`https://vk.com/video_ext.php?${key}&js_api=1`,allow:'autoplay; encrypted-media; fullscreen; picture-in-picture'});
-    video.append(f);if(window.VK){player=VK.VideoPlayer(f);player.on('inited',()=>ready=true)}}}
+    video.append(f);if(window.VK){player=VK.VideoPlayer(f);player.on('inited',()=>ready=true);
+     const tapped=()=>{if(!S.playing&&Date.now()-cmd>2500)act(true,pos())};player.on('started',tapped);player.on('resumed',tapped)}}}
   video.hidden=full.hidden=!key;if(!key){stage.classList.remove('full');opts.open=true}
-  who.replaceChildren(`В комнате ${people.size+1}:`,ava(photo,avatar),name+' (вы)',...[...people].flatMap(([k,x])=>[ava(photos.get(k),x.avatar),x.name]));
+  who.replaceChildren(`В комнате ${people.size+1}:`,ava(photo,avatar),name+' (вы)',...[...people].flatMap(([k,x])=>[ava(photos.get(k),x.avatar),x.name,S.host==name&&btn('Выгнать',()=>{people.delete(k);admin({banned:[...S.banned,x.name]})},'s')].filter(Boolean)),
+   ...(S.host==name?[btn(S.locked?'✓ Управляю только я':'Управляют все',()=>admin({locked:!S.locked}),'s'),...S.banned.map(n=>btn('Вернуть '+n,()=>admin({banned:S.banned.filter(x=>x!=n)}),'s'))]:[]));
+  if(S.host!=name&&S.banned.includes(name))setTimeout(()=>{if(alive){alert('Админ удалил вас из комнаты');leave()}});
  }
  function hello(){send('hello',{from:id});if(photo)send('photo',{id,data:photo})}
  function presence(left){lastPresence=Date.now();send('presence',{id,name,avatar,left})}
@@ -164,7 +210,11 @@ function enter(code,start){
   on('state',p=>{const n={...DEF,...p};
    if(restored&&n.rev>=S.rev){restored=false;return set(n)}
    if(n.rev==S.rev&&n.author==S.author)return;
-   if(n.rev>S.rev||(n.rev==S.rev&&n.author>=S.author))set(n)});
+   if(n.rev>S.rev||(n.rev==S.rev&&n.author>=S.author)){
+    const who=people.get(n.author)?.name;
+    if(who&&n.episode==S.episode){if(S.playing&&!n.playing)note('⏸ '+who+': пауза');else if(Math.abs(n.positionMs-pos())>5000)note('⏩ '+who+': перемотка')}
+    set(n)}});
+  on('ready',r=>{if(r.reset)wants.clear();else r.on?wants.add(r.id):wants.delete(r.id);check()});
   on('hello',()=>{if(S.rev)send('state',{...S,positionMs:pos(),countdown:false})});
   on('chat',m=>{line(m);for(const[k,x]of typing)if(x.name==m.name)typing.delete(k)});
   on('typing',t=>typing.set(t.id,{name:t.name,at:Date.now()}));
@@ -174,6 +224,9 @@ function enter(code,start){
   ch.subscribe(s=>{joined=s=='SUBSCRIBED';status.textContent=joined?'':'Нет связи с сервером';if(joined){hello();presence(false)}});
  }else status.textContent='Без сервера: только на этом телефоне';
  const tick=setInterval(()=>{
+  const t=performance.now();if(S.playing&&people.size&&!document.hidden)watched+=Math.min(1,(t-last)/1000);last=t;
+  for(const x of people.values())partners.add(x.name);
+  check();
   const now=Date.now(),wait=S.playing?anchor-performance.now():0,p=pos();
   play.textContent=wait>0?Math.ceil(wait/1000):S.playing?'⏸':'▶';
   const fmt=ms=>Math.floor(ms/6e4)+':'+String(Math.floor(ms/1000)%60).padStart(2,'0');
@@ -186,22 +239,25 @@ function enter(code,start){
  const sync=setInterval(()=>{if(!ready||document.hidden)return;try{
   const total=player.getDuration(),want=pos()/1000,on=S.playing&&performance.now()>=anchor,is=player.getState()=='playing';
   if(total>0)duration=total*1000;
-  if(total>0&&want>=total-1){if(!on&&is)player.pause();return}
-  if(Math.abs(player.getCurrentTime()-want)>2)player.seek(want);
-  if(on&&!is)player.play();if(!on&&is)player.pause()}catch{}},1000);
+  if(total>0&&want>=total-1){if(!on&&is){cmd=Date.now();player.pause()}return}
+  const now=Date.now();
+  // перематываем редко и только при заметном расхождении, чтобы плеер успевал догрузиться
+  if(Math.abs(player.getCurrentTime()-want)>(on?4:1.5)&&now-sought>8000){sought=cmd=now;player.seek(want)}
+  if(on&&!is&&now-cmd>3000){cmd=now;player.play()}
+  if(!on&&is){cmd=now;player.pause()}}catch{}},1000);
  const wake=()=>navigator.wakeLock?.request('screen').then(l=>lock=l).catch(()=>{});wake();
- const vis=()=>{if(document.hidden)persist();else{wake();restored=true;hello();presence(false)}};
+ const vis=()=>{if(document.hidden){persist();flush()}else{wake();restored=true;hello();presence(false)}};
  document.addEventListener('visibilitychange',vis);addEventListener('pagehide',persist);
- room={close:leave};paint();
+ room={close:leave,code};paint();beat();
  function leave(){
-  persist();presence(true);alive=false;clearInterval(tick);clearInterval(sync);lock?.release();
+  persist();flush();presence(true);alive=false;clearInterval(tick);clearInterval(sync);lock?.release();
   document.removeEventListener('visibilitychange',vis);removeEventListener('pagehide',persist);
   if(user&&S.rev)sb.from('progress').upsert({user_id:user.id,title_id:S.titleId,episode:S.episode,position_ms:pos()}).then();
-  if(ch)setTimeout(()=>sb.removeChannel(ch),300);room=null;show()}
+  if(ch)setTimeout(()=>sb.removeChannel(ch),300);room=null;beat();show()}
 }
 if(sb)sb.auth.onAuthStateChange((_,s)=>setTimeout(async()=>{
  const u=s?.user||null;if(u&&u.id==user?.id&&profile)return;
- user=u;profile=null;if(!u&&room)return room.close();
+ user=u;profile=null;setTimeout(beat,3000);if(!u&&room)return room.close();
  if(u){const {data,error}=await sb.from('profiles').select('nick').eq('id',u.id).maybeSingle();
   if(error){app.replaceChildren(btn('Нет связи. Повторить',()=>location.reload()));return}profile=data}
  show()},0));else show();
